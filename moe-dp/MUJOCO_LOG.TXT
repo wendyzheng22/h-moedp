@@ -1,0 +1,42 @@
+Thu Nov 19 23:20:36 2026
+WARNING: Linesearch objective is not convex
+
+Thu Nov 19 23:20:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
+Fri Nov 20 00:10:36 2026
+WARNING: Linesearch objective is not convex
+
