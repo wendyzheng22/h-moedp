@@ -59,7 +59,6 @@ pip install hydra-core
 pip install termcolor
 pip install wandb
 pip install numba --upgrade
-pip install gym
 pip install transformers==4.45.2
 ```
 
