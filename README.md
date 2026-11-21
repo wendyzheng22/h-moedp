@@ -8,6 +8,9 @@ This repository is the official PyTorch implementation of **MoE-DP**. **MoE-DP**
 is an MoE-enhanced diffusion policy for robust long-horizon robotic manipulation
 with skill decomposition and failure recovery. 
 
+## Coffee Preparation Checkpoint
+https://drive.google.com/file/d/1yBIDtEkF6za75x6cS56bB_dFhduYEgn2/view?usp=sharing
+
 # 🛠️ Installation Instructions
 
 Please follow the full setup guide in [INSTALL.md](INSTALL.md). A minimal setup
