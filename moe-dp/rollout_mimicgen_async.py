@@ -119,7 +119,7 @@ class RolloutWorkspace:
         rollout_cfg = _get_rollout_cfg(cfg)
 
         checkpoint_path = _resolve_checkpoint_path(rollout_cfg.get("checkpoint_path"))
-        checkpoint_tag = rollout_cfg.get("checkpoint_tag", "latest")
+        checkpoint_tag = rollout_cfg.get("checkpoint_tag", "best")
         load_include_keys = ("global_step", "epoch")
 
         if checkpoint_path is not None:

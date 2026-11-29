@@ -19,7 +19,6 @@ class MoE(nn.Module):
         lambda_entropy=0.1,
     ):
         super(MoE, self).__init__()
-        self.selected_experts, self.train_verifier = None, False
         self.num_experts = num_experts
         self.input_dim = input_dim
         self.output_dim = output_dim
@@ -74,31 +73,26 @@ class MoE(nn.Module):
         self.working_experts += 4
         self.top_k += 1
 
-    def forward(self, x, metrics=None, layer_num=0, bias=None):
-        batch_size = x.size(0)
-        
-        if self.selected_experts is not None and self.train_verifier:
-            top_k_scores, top_k_indices = self.selected_experts       
+    def select_experts(self, x, bias=None):
+        # Gate scores
+        if bias is None:
+            gate_scores_logits_ = self.gate[0](x)  # [batch_size, num_experts]
         else:
-            # Gate scores
-            if bias is None:
-                gate_scores_logits_ = self.gate[0](x)  # [batch_size, num_experts]
-            else:
-                gate_scores_logits_ = self.gate[0](x + bias)
-            if self.boost:
-                gate_scores_logits = gate_scores_logits_[:, : self.working_experts]
-            else:
-                gate_scores_logits = gate_scores_logits_
-            gate_scores = F.softmax(
-                gate_scores_logits, dim=1
-            )  # Softmax over experts for numerical stability
+            gate_scores_logits_ = self.gate[0](x + bias)
+        if self.boost:
+            gate_scores_logits = gate_scores_logits_[:, : self.working_experts]
+        else:
+            gate_scores_logits = gate_scores_logits_
+        gate_scores = F.softmax(
+            gate_scores_logits, dim=1
+        )  # Softmax over experts for numerical stability
 
-            # Top-k gate scores and indices
-            top_k_scores, top_k_indices = torch.topk(
-                gate_scores, self.top_k, dim=1
-            )  # [batch_size, top_k]
-            self.selected_experts = [top_k_scores, top_k_indices]
-            
+        # Top-k gate scores and indices
+        top_k_scores, top_k_indices = torch.topk(gate_scores, self.top_k, dim=1) # [batch_size, top_k]
+        return gate_scores, top_k_scores, top_k_indices
+
+    def forward(self, x, gate_scores, top_k_scores, top_k_indices, metrics=None, layer_num=0):
+        batch_size = x.size(0)
         if metrics is not None:
             metrics[f"layer{layer_num}_top_{self.top_k}_scores"] = top_k_scores.detach()
             metrics[f"layer{layer_num}_top_{self.top_k}_indices"] = (

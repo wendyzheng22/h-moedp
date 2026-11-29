@@ -1,5 +1,8 @@
+import collections
 import copy
 import datetime
+import json
+import math
 import os
 import pathlib
 import random
@@ -9,8 +12,11 @@ import dill
 import hydra
 import numpy as np
 import torch
+import tqdm
 import wandb
 from hydra.core.hydra_config import HydraConfig
+from moe_dp.common.pytorch_util import dict_apply
+from moe_dp.model.termination.termination import TerminationNet
 from moe_dp.policy.base_policy import BasePolicy
 from omegaconf import OmegaConf
 
@@ -88,6 +94,7 @@ class RolloutWorkspace:
 
         # configure model
         self.model: BasePolicy = hydra.utils.instantiate(cfg.policy)
+        self.cur_model = self.model
         self.ema_model: BasePolicy = None
         if cfg.training.use_ema:
             try:
@@ -96,9 +103,19 @@ class RolloutWorkspace:
                 # Some modules cannot be deep-copied, so recreate them from config.
                 self.ema_model = hydra.utils.instantiate(cfg.policy)
 
+        n_obs_steps = self.cur_model.n_obs_steps
+        obs_dim = self.cur_model.obs_feature_dim
+        num_experts = self.cur_model.num_experts
+        self.terminator = TerminationNet(
+            obs_dim * n_obs_steps, num_experts * n_obs_steps
+        )
+        self.critic = TerminationNet(obs_dim * n_obs_steps, num_experts * n_obs_steps)
+        self.target_critic = copy.deepcopy(self.critic)
+
         # configure training state
         self.optimizer = hydra.utils.instantiate(
-            cfg.optimizer, params=self.model.parameters()
+            cfg.optimizer,
+            params=list(self.terminator.parameters()) + list(self.critic.parameters()),
         )
 
         # configure training state
@@ -122,9 +139,159 @@ class RolloutWorkspace:
 
         env_runner = EnvRunner(**params, output_dir=output_dir, exp_name=cfg.exp_name)
 
-        runner_log = env_runner.run(policy)
+        device = policy.device
+        env = env_runner.env
+        n_envs = len(env_runner.env_fns)
+        n_inits = len(env_runner.env_init_fn_dills)
+        n_chunks = math.ceil(n_inits / n_envs)
 
-        return runner_log
+        # allocate data
+        all_video_paths = [None] * n_inits
+        all_rewards = [None] * n_inits
+        all_termination_count = [None] * n_inits
+        for chunk_idx in range(n_chunks):
+            start = chunk_idx * n_envs
+            end = min(n_inits, start + n_envs)
+            this_global_slice = slice(start, end)
+            this_n_active_envs = end - start
+            this_local_slice = slice(0, this_n_active_envs)
+
+            this_init_fns = env_runner.env_init_fn_dills[this_global_slice]
+            n_diff = n_envs - len(this_init_fns)
+            if n_diff > 0:
+                this_init_fns.extend([env_runner.env_init_fn_dills[0]] * n_diff)
+            assert len(this_init_fns) == n_envs
+
+            # init envs
+            env.call_each("run_dill_function", args_list=[(x,) for x in this_init_fns])
+
+            # start rollout
+            obs = env.reset()
+            cur_obs_dict = dict_apply(
+                dict(obs), lambda x: torch.from_numpy(x).to(device=device)
+            )
+            z = policy.process_obs_dict(cur_obs_dict)
+            gate_scores, top_k_scores, top_k_indices = (
+                policy.MoE_encoder.select_experts(z.reshape(-1, policy.obs_feature_dim))
+            )
+
+            # get the reset obj poseition
+            env.get_reset_obj_position()
+            policy.reset()
+
+            env_name = env_runner.env_meta["env_name"]
+            pbar = tqdm.tqdm(
+                total=env_runner.max_steps,
+                desc=f"Eval {env_name}Image {chunk_idx + 1}/{n_chunks}",
+                leave=False,
+                mininterval=env_runner.tqdm_interval_sec,
+            )
+
+            done = False
+            termination_count = None
+            cur_termination_count = [[] for _ in range(this_n_active_envs)]
+            while not done:
+                # create obs dict
+                np_obs_dict = dict(obs)
+
+                # device transfer
+                obs_dict = dict_apply(
+                    np_obs_dict, lambda x: torch.from_numpy(x).to(device=device)
+                )
+
+                # reset object to eval the policy
+                env.reset_obj(obs_dict["task_step"][:, 0, 0].int().tolist())
+
+                # run policy
+                with torch.no_grad():
+                    action_dict = policy.predict_action(
+                        obs_dict, gate_scores, top_k_scores, top_k_indices
+                    )
+                # device_transfer
+                np_action_dict = dict_apply(
+                    action_dict, lambda x: x.detach().to("cpu").numpy()
+                )
+
+                action = np_action_dict["action"]
+                if not np.all(np.isfinite(action)):
+                    raise RuntimeError("NaN or Inf action detected during rollout")
+                obs, reward, done, info = env.step(action)
+                next_z = policy.process_obs_dict(obs)
+
+                option = torch.zeros(
+                    top_k_indices.shape[0],
+                    policy.num_experts,
+                    device=device,
+                    dtype=top_k_scores.dtype,
+                )
+
+                option = option.scatter(
+                    dim=1,
+                    index=top_k_indices,
+                    src=top_k_scores,
+                ).reshape(-1, policy.n_obs_steps, policy.num_experts)
+
+                with torch.no_grad():
+                    beta = torch.sigmoid(
+                        self.terminator(next_z.flatten(-2), option.flatten(-2))
+                    )
+                    terminate = (beta.squeeze() >= 0.5).float()
+
+                    if termination_count is None:
+                        termination_count = torch.zeros_like(terminate)
+                    termination_count += 1
+                    terminate[termination_count >= 5] = 1
+                    termination_count[termination_count >= 5] = 0
+                    termination_count[terminate == 1] = 0
+                    for i in range(termination_count.shape[0]):
+                        cur_termination_count[i].append(termination_count[i].item())
+                    terminate = terminate.repeat(policy.n_obs_steps, 1).T.flatten()
+
+                    new_gate_scores, new_top_scores, new_top_indices = (
+                        policy.MoE_encoder.select_experts(
+                            next_z.reshape(-1, policy.obs_feature_dim)
+                        )
+                    )
+                    gate_scores[terminate == 1] = new_gate_scores[terminate == 1]
+                    top_k_scores[terminate == 1] = new_top_scores[terminate == 1]
+                    top_k_indices[terminate == 1] = new_top_indices[terminate == 1]
+                done = np.all(done)
+
+                # update pbar
+                pbar.update(action.shape[1])
+            pbar.close()
+
+            # collect data for this round
+            all_video_paths[this_global_slice] = env.render()[this_local_slice]
+            all_rewards[this_global_slice] = env.call("get_attr", "reward")[
+                this_local_slice
+            ]
+            all_termination_count[this_global_slice] = cur_termination_count
+        # clear out video buffer
+        _ = env.reset()
+
+        # log
+        max_rewards = collections.defaultdict(list)
+        log_data = dict()
+        for i in range(n_inits):
+            seed = env_runner.env_seeds[i]
+            prefix = env_runner.env_prefixs[i]
+            max_reward = np.max(all_rewards[i])
+            max_rewards[prefix].append(max_reward)
+            log_data[prefix + f"sim_max_reward_{seed}"] = max_reward
+
+            # visualize sim
+            video_path = all_video_paths[i]
+            if video_path is not None and i < 2:
+                sim_video = wandb.Video(video_path)
+                log_data[prefix + f"sim_video_{seed}"] = sim_video
+
+        # log aggregate metrics
+        for prefix, value in max_rewards.items():
+            name = prefix + "mean_score"
+            value = np.mean(value)
+            log_data[name] = value
+        return log_data, all_termination_count
 
     def run(self):
         cfg = copy.deepcopy(self.cfg)
@@ -132,7 +299,7 @@ class RolloutWorkspace:
         rollout_cfg = _get_rollout_cfg(cfg)
 
         checkpoint_path = _resolve_checkpoint_path(rollout_cfg.get("checkpoint_path"))
-        checkpoint_tag = rollout_cfg.get("checkpoint_tag", "latest")
+        checkpoint_tag = rollout_cfg.get("checkpoint_tag", "best")
         load_include_keys = ("global_step", "epoch")
 
         if checkpoint_path is not None:
@@ -163,23 +330,14 @@ class RolloutWorkspace:
         self.model.to(device)
         if self.ema_model is not None:
             self.ema_model.to(device)
+        self.terminator = self.terminator.to(device)
+        self.terminator.eval()
 
         policy = self.model
         if cfg.training.use_ema:
             policy = self.ema_model
         policy.eval()
-        policy.MoE_encoder.train_verifier = True
-        emb_dim = policy.obs_encoder.output_shape()[0]
-        policy.verifier = torch.nn.ModuleList(
-            [
-                torch.nn.Sequential(
-                    torch.nn.Linear(emb_dim, emb_dim // 2),
-                    torch.nn.ReLU(inplace=True),
-                    torch.nn.Dropout(0.1),
-                    torch.nn.Linear(emb_dim // 2, 1),
-                )
-            ]
-        )
+
         current_time = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         output_subdir = rollout_cfg.get("output_subdir", "rollout")
         output_dir = pathlib.Path(self.output_dir).joinpath(
@@ -187,9 +345,10 @@ class RolloutWorkspace:
         )
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        runner_log = self.env_runner(policy, cfg, output_dir=str(output_dir))
+        runner_log, all_termination_count = self.env_runner(policy, cfg, output_dir=str(output_dir))
 
         log_file_path = output_dir.joinpath("runner_log.txt")
+        json.dump(all_termination_count, open(output_dir.joinpath("termination_count.json"), "w"))
 
         filtered_runner_log = {
             k: v
@@ -290,7 +449,7 @@ class RolloutWorkspace:
             include_keys = payload["pickles"].keys()
         for key, value in payload["state_dicts"].items():
             if key not in exclude_keys:
-                if key in ["model", "ema_model"]:
+                if key in ["model", "ema_model", "terminator"]:
                     new_state_dict = {}
                     for param_key, param_value in value.items():
                         if param_key.startswith("module."):

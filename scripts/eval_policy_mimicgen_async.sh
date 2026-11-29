@@ -257,5 +257,5 @@ export CUDA_VISIBLE_DEVICES=${gpu_id}
     task.env_runner.n_test_vis=${n_test_vis} \
     logging.mode=${wandb_mode} \
     multi_run.run_dir=${run_dir} \
-    +rollout.checkpoint_path="${checkpoint_path}" \
+    +rollout.checkpoint_path=\'${checkpoint_path}\' \
     +rollout.output_subdir="rollout"

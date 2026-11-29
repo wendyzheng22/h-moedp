@@ -267,8 +267,18 @@ class DiffusionUnetMoEImagePolicy(BasePolicy):
 
         return trajectory
 
+    def process_obs_dict(self, obs_dict):
+        nobs = self.normalizer.normalize(obs_dict)
+        value = next(iter(nobs.values()))
+        B = value.shape[0]
+        this_nobs = dict_apply(
+            nobs, lambda x: x[:, : self.n_obs_steps, ...].reshape(-1, *x.shape[2:])
+        )
+        nobs_features = self.obs_encoder(this_nobs)
+        return self.cond_obs_emb(nobs_features).reshape(B, self.n_obs_steps, -1)
+
     def predict_action(
-        self, obs_dict: Dict[str, torch.Tensor], metrics=None
+        self, obs_dict, gate_scores=None, top_k_scores=None, top_k_indices=None
     ) -> Dict[str, torch.Tensor]:
         """
         obs_dict: must include "obs" key
@@ -297,17 +307,16 @@ class DiffusionUnetMoEImagePolicy(BasePolicy):
                 nobs, lambda x: x[:, :To, ...].reshape(-1, *x.shape[2:])
             )
             nobs_features = self.obs_encoder(this_nobs)
-            if self.verifier is not None:
-                self.cur_step += 1
-                select_experts = torch.sigmoid(self.verifier(nobs_features))
-                if select_experts >= 0.5 or self.cur_step > self.max_steps:
-                    self.MoE_encoder.selected_experts = None
             if self.use_MoE == True:
                 nobs_features_embedding = self.cond_obs_emb(nobs_features).reshape(
                     B * self.n_obs_steps, -1
                 )
-                nobs_MoE_features, aux_loss, aux_loss_dict = self.MoE_encoder(
-                    x=nobs_features_embedding, metrics=metrics
+                if gate_scores is None:
+                    gate_scores, top_k_scores, top_k_indices = (
+                        self.MoE_encoder.select_experts(nobs_features_embedding)
+                    )
+                nobs_MoE_features, _, _ = self.MoE_encoder(
+                    nobs_features_embedding, gate_scores, top_k_scores, top_k_indices
                 )
                 nobs_features = nobs_MoE_features.reshape(B, self.n_obs_steps, -1)
 
@@ -346,28 +355,6 @@ class DiffusionUnetMoEImagePolicy(BasePolicy):
         result = {"action": action, "action_pred": action_pred}
         return result
 
-    def get_MoE_encode_output(
-        self, obs_dict: Dict[str, torch.Tensor], metrics=None
-    ) -> Dict[str, torch.Tensor]:
-        nobs = self.normalizer.normalize(obs_dict)
-
-        value = next(iter(nobs.values()))
-        B, To = value.shape[:2]
-        T = self.horizon
-        Da = self.action_dim
-        Do = self.obs_feature_dim
-        To = self.n_obs_steps
-
-        this_nobs = dict_apply(nobs, lambda x: x[:, :To, ...].reshape(-1, *x.shape[2:]))
-        nobs_features = self.obs_encoder(this_nobs)
-        nobs_features_embedding = self.cond_obs_emb(nobs_features).reshape(
-            B * self.n_obs_steps, -1
-        )
-        nobs_MoE_features, aux_loss, aux_loss_dict = self.MoE_encoder(
-            x=nobs_features_embedding, metrics=metrics
-        )
-        return nobs_MoE_features
-
     # ========= training  ============
     def set_normalizer(self, normalizer: LinearNormalizer):
         self.normalizer.load_state_dict(normalizer.state_dict())
@@ -394,16 +381,14 @@ class DiffusionUnetMoEImagePolicy(BasePolicy):
             )
             nobs_features = self.obs_encoder(this_nobs)
             if self.use_MoE == True:
-                if self.verifier is not None:
-                    self.cur_step += 1
-                    select_experts = torch.sigmoid(self.verifier(nobs_features))
-                    if select_experts >= 0.5 or self.cur_step > self.max_steps:
-                        self.MoE_encoder.selected_experts = None
                 nobs_features_embedding = self.cond_obs_emb(nobs_features).reshape(
                     batch_size * self.n_obs_steps, -1
                 )
+                gate_scores, top_k_scores, top_k_indices = (
+                    self.MoE_encoder.select_experts(nobs_features_embedding)
+                )
                 nobs_MoE_features, aux_loss, aux_loss_dict = self.MoE_encoder(
-                    x=nobs_features_embedding
+                    nobs_features_embedding, gate_scores, top_k_scores, top_k_indices
                 )
 
                 nobs_features = nobs_MoE_features.reshape(

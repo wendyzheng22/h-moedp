@@ -155,8 +155,8 @@ If you would like to evaluate a trained MoE-DP checkpoint, please use
 ```bash
 bash scripts/eval_policy_mimicgen_async.sh \
   --alg dp_unet_mlp_moe \
-  --task Kitchen_Cleanup_T0 \
-  --checkpoint data/outputs/your_train_run/checkpoints/latest.ckpt \
+  --task Table_Cleanup_T0 \
+  --checkpoint /bigtemp/h_moedp/moe-dp/data/outputs/Table_Cleanup_T0-dp_unet_mlp_moe-0000_seed0/checkpoints/epoch=0020-test_mean_score=0.600.ckpt \
   --tag eval1 \
   --seed 3 \
   --gpu 0 \
@@ -165,10 +165,10 @@ bash scripts/eval_policy_mimicgen_async.sh \
   --n-test-vis 20
 ```
 
-bash scripts/eval_policy_mimicgen_async.sh \
+bash scripts/eval_policy_with_termination.sh \
   --alg dp_unet_mlp_moe \
-  --task Hammer_Cleanup_T0 \
-  --checkpoint /bigtemp/ncd9cf/moedp/moe-dp/data/outputs/old/Hammer_Cleanup_T0-dp_unet_mlp_moe-0000_seed0/checkpoints/latest.ckpt \
+  --task Mug_Cleanup_T0 \
+  --checkpoint /bigtemp/h_moedp/moe-dp/data/outputs/Mug_Cleanup_T0-dp_unet_mlp_moe-0000_seed0_termination/checkpoints/epoch=0069-test_mean_score=-39.758.ckpt \
   --tag eval1 \
   --seed 3 \
   --gpu 0 \
