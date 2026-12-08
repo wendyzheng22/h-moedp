@@ -240,9 +240,9 @@ class RolloutWorkspace:
                     if termination_count is None:
                         termination_count = torch.zeros_like(terminate)
                     termination_count += 1
+                    termination_count[terminate == 1] = 0
                     terminate[termination_count >= 5] = 1
                     termination_count[termination_count >= 5] = 0
-                    termination_count[terminate == 1] = 0
                     for i in range(termination_count.shape[0]):
                         cur_termination_count[i].append(termination_count[i].item())
                     terminate = terminate.repeat(policy.n_obs_steps, 1).T.flatten()

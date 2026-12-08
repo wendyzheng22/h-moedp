@@ -1,0 +1,8 @@
+[2026-12-01 22:39:48,011][moe_dp.model.diffusion.dp_conditional_unet1d][INFO] - number of parameters: 2.624252e+08
+[2026-12-01 22:39:52,360][OpenGL.acceleratesupport][INFO] - No OpenGL_accelerate module loaded: No module named 'OpenGL_accelerate'
+[2026-12-01 23:01:02,759][moe_dp.model.diffusion.dp_conditional_unet1d][INFO] - number of parameters: 2.624252e+08
+[2026-12-01 23:01:07,253][OpenGL.acceleratesupport][INFO] - No OpenGL_accelerate module loaded: No module named 'OpenGL_accelerate'
+[2026-12-01 23:21:57,453][moe_dp.model.diffusion.dp_conditional_unet1d][INFO] - number of parameters: 2.624252e+08
+[2026-12-01 23:22:01,950][OpenGL.acceleratesupport][INFO] - No OpenGL_accelerate module loaded: No module named 'OpenGL_accelerate'
+[2026-12-01 23:42:29,938][moe_dp.model.diffusion.dp_conditional_unet1d][INFO] - number of parameters: 2.624252e+08
+[2026-12-01 23:43:00,939][OpenGL.acceleratesupport][INFO] - No OpenGL_accelerate module loaded: No module named 'OpenGL_accelerate'

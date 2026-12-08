@@ -1,0 +1,297 @@
+name: dp_unet_mlp_moe
+task_name: Kitchen_Cleanup_T0
+dataset_path: data/${task_name}/${task_name}.hdf5
+shape_meta: ${task.shape_meta}
+exp_name: Kitchen_Cleanup_T0-dp_unet_mlp_moe-eval1
+n_demo: ${task.n_demo}
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8
+n_latency_steps: 0
+dataset_obs_steps: ${n_obs_steps}
+past_action_visible: false
+obs_as_global_cond: true
+policy:
+  _target_: moe_dp.policy.dp_unet_mlp_moe.DiffusionUnetMoEImagePolicy
+  shape_meta: ${shape_meta}
+  noise_scheduler:
+    _target_: diffusers.schedulers.scheduling_ddpm.DDPMScheduler
+    num_train_timesteps: 100
+    beta_start: 0.0001
+    beta_end: 0.02
+    beta_schedule: squaredcos_cap_v2
+    variance_type: fixed_small
+    clip_sample: true
+    prediction_type: epsilon
+  horizon: ${horizon}
+  n_action_steps: ${eval:'${n_action_steps}+${n_latency_steps}'}
+  n_obs_steps: ${n_obs_steps}
+  num_inference_steps: 100
+  obs_as_global_cond: ${obs_as_global_cond}
+  crop_shape:
+  - 76
+  - 76
+  diffusion_step_embed_dim: 128
+  down_dims:
+  - 512
+  - 1024
+  - 2048
+  kernel_size: 5
+  n_groups: 8
+  cond_predict_scale: true
+  obs_encoder_group_norm: true
+  eval_fixed_crop: true
+  rot_aug: false
+  use_MoE: ${task.moe.use_MoE}
+  n_emb: ${task.moe.n_emb}
+  gate_dim: ${task.moe.gate_dim}
+  p_drop_attn: ${task.moe.p_drop_attn}
+  num_experts: ${task.moe.num_experts}
+  top_k: ${task.moe.top_k}
+  boost: ${task.moe.boost}
+  use_aux_loss: ${task.moe.use_aux_loss}
+  aux_loss_weight: ${task.moe.aux_loss_weight}
+  lambda_balance: ${task.moe.lambda_balance}
+  lambda_entropy: ${task.moe.lambda_entropy}
+ema:
+  _target_: moe_dp.model.diffusion.ema_model.EMAModel
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+dataloader:
+  batch_size: 128
+  num_workers: 8
+  shuffle: true
+  pin_memory: true
+  persistent_workers: false
+  drop_last: true
+val_dataloader:
+  batch_size: 128
+  num_workers: 8
+  shuffle: false
+  pin_memory: true
+  persistent_workers: false
+  drop_last: true
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 0.0001
+  betas:
+  - 0.95
+  - 0.999
+  eps: 1.0e-08
+  weight_decay: 1.0e-06
+training:
+  device: cuda:0
+  seed: 3
+  debug: false
+  resume: false
+  lr_scheduler: cosine
+  lr_warmup_steps: 500
+  num_epochs: ${eval:'int(50000 // ${n_demo})'}
+  gradient_accumulate_every: 1
+  use_ema: true
+  rollout_every: ${eval:'int(1000 / ${n_demo})'}
+  checkpoint_every: ${eval:'int(1000 / ${n_demo})'}
+  val_every: 1
+  sample_every: 2
+  max_train_steps: null
+  max_val_steps: null
+  tqdm_interval_sec: 1.0
+  num_gpus: 1
+logging:
+  group: ${name}
+  id: null
+  mode: online
+  name: ${exp_name}_${training.seed}
+  project: Debug_clean_code
+  resume: true
+  tags:
+  - ${name}
+checkpoint:
+  save_ckpt: false
+  topk:
+    monitor_key: test_mean_score
+    mode: max
+    k: 3
+    format_str: epoch={epoch:04d}-test_mean_score={test_mean_score:.3f}.ckpt
+  save_last_ckpt: true
+  save_last_snapshot: false
+multi_run:
+  run_dir: data/outputs/Kitchen_Cleanup_T0-dp_unet_mlp_moe-eval1_seed3_termination
+  wandb_name_base: ${now:%Y.%m.%d-%H.%M.%S}_${name}_${task_name}
+task:
+  name: Kitchen_Cleanup_T0
+  n_demo: 100
+  shape_meta:
+    obs:
+      agentview_image:
+        shape:
+        - 3
+        - 84
+        - 84
+        type: rgb
+      robot0_eye_in_hand_image:
+        shape:
+        - 3
+        - 84
+        - 84
+        type: rgb
+      robot0_eef_pos:
+        shape:
+        - 3
+        type: low_dim
+      robot0_eef_quat:
+        shape:
+        - 4
+        type: low_dim
+      robot0_gripper_qpos:
+        shape:
+        - 2
+        type: low_dim
+    action:
+      shape:
+      - 7
+  env_runner_shape_meta:
+    obs:
+      agentview_image:
+        shape:
+        - 3
+        - 84
+        - 84
+        type: rgb
+      robot0_eye_in_hand_image:
+        shape:
+        - 3
+        - 84
+        - 84
+        type: rgb
+      robot0_eef_pos:
+        shape:
+        - 3
+        type: low_dim
+      robot0_eef_quat:
+        shape:
+        - 4
+        type: low_dim
+      robot0_gripper_qpos:
+        shape:
+        - 2
+        type: low_dim
+      task_step:
+        shape:
+        - 1
+    action:
+      shape:
+      - 7
+  abs_action: false
+  moe:
+    use_MoE: true
+    n_emb: 256
+    gate_dim: 256
+    p_drop_attn: 0.1
+    num_experts: 16
+    top_k: 2
+    boost: false
+    use_aux_loss: true
+    aux_loss_weight: 0.1
+    lambda_balance: 1.0
+    lambda_entropy: 0.1
+  env_runner:
+    _target_: moe_dp.env_runner.mimicgen_runner_eval_reset_obj_async.MimicgenRunner
+    dataset_path: ${dataset_path}
+    shape_meta:
+      obs:
+        agentview_image:
+          shape:
+          - 3
+          - 84
+          - 84
+          type: rgb
+        robot0_eye_in_hand_image:
+          shape:
+          - 3
+          - 84
+          - 84
+          type: rgb
+        robot0_eef_pos:
+          shape:
+          - 3
+          type: low_dim
+        robot0_eef_quat:
+          shape:
+          - 4
+          type: low_dim
+        robot0_gripper_qpos:
+          shape:
+          - 2
+          type: low_dim
+        task_step:
+          shape:
+          - 1
+      action:
+        shape:
+        - 7
+    n_train: 0
+    n_train_vis: 0
+    train_start_idx: 0
+    n_test: 50
+    n_test_vis: 50
+    test_start_seed: 100000
+    max_steps: ${get_max_steps:${task_name}}
+    n_obs_steps: ${n_obs_steps}
+    n_action_steps: ${n_action_steps}
+    render_obs_key: agentview_image
+    fps: 10
+    crf: 22
+    past_action: ${past_action_visible}
+    abs_action: false
+    tqdm_interval_sec: 1.0
+    n_envs: 25
+  dataset:
+    _target_: moe_dp.dataset.mimicgen_dataset_image.MimicgenDataset
+    n_demo: ${n_demo}
+    shape_meta:
+      obs:
+        agentview_image:
+          shape:
+          - 3
+          - 84
+          - 84
+          type: rgb
+        robot0_eye_in_hand_image:
+          shape:
+          - 3
+          - 84
+          - 84
+          type: rgb
+        robot0_eef_pos:
+          shape:
+          - 3
+          type: low_dim
+        robot0_eef_quat:
+          shape:
+          - 4
+          type: low_dim
+        robot0_gripper_qpos:
+          shape:
+          - 2
+          type: low_dim
+      action:
+        shape:
+        - 7
+    dataset_path: ${dataset_path}
+    horizon: ${horizon}
+    pad_before: ${eval:'${n_obs_steps}-1+${n_latency_steps}'}
+    pad_after: ${eval:'${n_action_steps}-1'}
+    n_obs_steps: ${dataset_obs_steps}
+    abs_action: false
+    rotation_rep: rotation_6d
+    use_legacy_normalizer: false
+    use_cache: true
+    seed: 42
+    val_ratio: 0.02
+rollout:
+  checkpoint_path: /bigtemp/h_moedp/moe-dp/data/outputs/Kitchen_Cleanup_T0-dp_unet_mlp_moe-0000_seed0_termination/checkpoints/latest.ckpt
+  output_subdir: rollout

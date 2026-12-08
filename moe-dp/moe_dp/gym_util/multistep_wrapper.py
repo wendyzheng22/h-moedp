@@ -140,6 +140,7 @@ class MultiStepWrapper(gym.Wrapper):
         """
         truncated = False
         step_rewards = np.zeros(self.n_action_steps, dtype=np.float32)
+        done_list = []
         num_steps = 0
         for i, act in enumerate(action):
             if len(self.done) > 0 and self.done[-1]:
@@ -159,6 +160,7 @@ class MultiStepWrapper(gym.Wrapper):
                 truncated = True
                 done = True
             self.done.append(done)
+            done_list.append(done)
             self._add_info(info)
 
         observation = self._get_obs(self.n_obs_steps)
@@ -167,8 +169,9 @@ class MultiStepWrapper(gym.Wrapper):
         info = dict_take_last_n(self.info, self.n_obs_steps)
         info["per_step_reward"] = step_rewards
         info["num_steps"] = num_steps
-        info["terminated"] = self.done[-1] and not truncated
+        info["terminated"] = bool(done and not truncated)
         info["truncated"] = truncated and not info["terminated"]
+        info["done"] = done_list
         return observation, reward, done, info
 
     def _get_obs(self, n_steps=1):

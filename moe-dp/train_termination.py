@@ -1,4 +1,3 @@
-import __main__
 import copy
 import math
 import os
@@ -17,14 +16,14 @@ import wandb
 from hydra.core.hydra_config import HydraConfig
 from moe_dp.common.checkpoint_util import TopKCheckpointManager
 from moe_dp.common.pytorch_util import dict_apply, optimizer_to
-from moe_dp.dataset.base_dataset import BaseDataset
 from moe_dp.env_runner.base_runner import BaseRunner
 from moe_dp.model.common.lr_scheduler import get_scheduler
 from moe_dp.model.termination.termination import TerminationNet
 from moe_dp.policy.base_policy import BasePolicy
 from omegaconf import OmegaConf
 from termcolor import cprint
-from torch.utils.data import DataLoader
+
+import __main__
 
 OmegaConf.register_new_resolver("eval", eval, replace=True)
 APP_ROOT = pathlib.Path(__file__).resolve().parent
@@ -87,6 +86,29 @@ def _resolve_checkpoint_path(checkpoint_path):
     return _resolve_repo_path(checkpoint_path)
 
 
+def process_data(data, gamma=0.99):
+    processed = []
+    for d in data:
+        cur_chunks = []
+        for chunk in d:
+            if sum(chunk["rewards"]) == 0:
+                cur_chunks.append(chunk)
+            else:
+                success_step = chunk["rewards"].argmax().item()
+                chunk["chunk_return"] = gamma**success_step
+                chunk["executed_steps"] = success_step + 1
+                chunk["terminated"] = True
+                processed.append(chunk)
+                break
+        processed.extend(random.sample(cur_chunks[-10:], min(5, len(cur_chunks[-10:]))))
+        processed.extend(
+            random.sample(cur_chunks[:-10], min(15, len(cur_chunks[:-10])))
+        )
+    random.shuffle(processed)
+    print(len(processed))
+    return processed
+
+
 def process_batch(batch, device):
     next_z = torch.stack([b["next_z"] for b in batch]).to(device)
     option = torch.stack([b["option"] for b in batch]).to(device)
@@ -111,7 +133,6 @@ def compute_critic_loss(
     termination_policy,
     proposed_option_fn,
     gamma=0.99,
-    switch_cost=0.0,
 ):
     with torch.no_grad():
         next_z, option = batch["next_z"], batch["option"]
@@ -197,121 +218,138 @@ class TrainWorkspace:
     def create_data(self, env_runner, device, gamma=0.99):
         env = env_runner.env
         n_envs = len(env_runner.env_fns)
-        init_fns = env_runner.env_init_fn_dills[:n_envs]
+        n_inits = len(env_runner.env_init_fn_dills)
+        n_chunks = math.ceil(n_inits / n_envs)
         n_obs_steps = self.cur_model.n_obs_steps
         obs_dim = self.cur_model.obs_feature_dim
         num_experts = self.cur_model.num_experts
 
         trajectories, count = [], 0
-        for i in [1, 2, 3, 4, 8]:
-            for _ in range(5):
+        for i in [1, 2, 3, 4, 5]:
+            for _ in range(3):
                 count += 1
-                cur_trajectories = []
-                env.call_each("run_dill_function", args_list=[(x,) for x in init_fns])
-                obs = env.reset()
-                cur_obs_dict = dict_apply(
-                    dict(obs), lambda x: torch.from_numpy(x).to(device=device)
-                )
-                env.get_reset_obj_position()
-                self.cur_model.reset()
-                pbar = tqdm.tqdm(
-                    total=env_runner.max_steps,
-                    desc=f"Collecting {env_runner.env_meta['env_name']} {count} / 25",
-                    leave=False,
-                    mininterval=env_runner.tqdm_interval_sec,
-                )
-                done, chunk_count = False, 0
-                with torch.no_grad():
-                    z = self.cur_model.process_obs_dict(cur_obs_dict)
-                    gate_scores, top_k_scores, top_k_indices = (
-                        self.cur_model.MoE_encoder.select_experts(
-                            z.reshape(-1, obs_dim)
-                        )
+                for chunk_idx in range(n_chunks):
+                    start = chunk_idx * n_envs
+                    end = min(n_inits, start + n_envs)
+                    this_global_slice = slice(start, end)
+                    this_init_fns = env_runner.env_init_fn_dills[this_global_slice]
+
+                    n_diff = n_envs - len(this_init_fns)
+                    if n_diff > 0:
+                        this_init_fns.extend([env_runner.env_init_fn_dills[0]] * n_diff)
+
+                    env.call_each(
+                        "run_dill_function", args_list=[(x,) for x in this_init_fns]
                     )
+                    cur_trajectories = {j: [] for j in range(len(this_init_fns))}
 
-                    while not done:
-                        chunk_count += 1
-                        obs_dict = dict_apply(
-                            dict(obs), lambda x: torch.from_numpy(x).to(device=device)
-                        )
-                        action_dict = self.cur_model.predict_action(
-                            obs_dict, gate_scores, top_k_scores, top_k_indices
-                        )
-                        np_action_dict = dict_apply(
-                            action_dict, lambda x: x.detach().to("cpu").numpy()
-                        )
-                        obs, reward, done, info = env.step(np_action_dict["action"])
-                        next_z = self.cur_model.process_obs_dict(obs)
-                        option = torch.zeros(
-                            top_k_indices.shape[0],
-                            num_experts,
-                            device=device,
-                            dtype=top_k_scores.dtype,
-                        )
-
-                        option = option.scatter(
-                            dim=1,
-                            index=top_k_indices,
-                            src=top_k_scores,
-                        ).reshape(-1, n_obs_steps, num_experts)
-
-                        cur_trajectories.extend(
-                            [
-                                {
-                                    "z": z[idx].detach().cpu(),
-                                    "next_z": next_z[idx].detach().cpu(),
-                                    "option": option[idx].detach().cpu(),
-                                    "rewards": info[idx]["per_step_reward"],
-                                    "chunk_return": sum(
-                                        gamma**k * float(r)
-                                        for k, r in enumerate(
-                                            info[idx]["per_step_reward"]
-                                        )
-                                    ),
-                                    "executed_steps": info[idx]["num_steps"],
-                                    "terminated": info[idx]["terminated"],
-                                }
-                                for idx in range(len(info))
-                            ]
-                        )
-
-                        if not np.all(done):
-                            terminate = torch.zeros(gate_scores.shape[0] // n_obs_steps)
-                            idxs = random.sample(
-                                range(len(terminate)), len(terminate) // 10
+                    obs = env.reset()
+                    cur_obs_dict = dict_apply(
+                        dict(obs), lambda x: torch.from_numpy(x).to(device=device)
+                    )
+                    env.get_reset_obj_position()
+                    self.cur_model.reset()
+                    pbar = tqdm.tqdm(
+                        total=env_runner.max_steps,
+                        desc=f"Collecting {env_runner.env_meta['env_name']} {count} / 15 - {chunk_idx} / {n_chunks}",
+                        leave=False,
+                        mininterval=env_runner.tqdm_interval_sec,
+                    )
+                    done, chunk_count = False, 0
+                    with torch.no_grad():
+                        z = self.cur_model.process_obs_dict(cur_obs_dict)
+                        gate_scores, top_k_scores, top_k_indices = (
+                            self.cur_model.MoE_encoder.select_experts(
+                                z.reshape(-1, obs_dim)
                             )
-                            terminate[idxs] = 1.0
-                            if chunk_count >= i:
-                                terminate = torch.ones(
+                        )
+
+                        while not done:
+                            chunk_count += 1
+                            obs_dict = dict_apply(
+                                dict(obs),
+                                lambda x: torch.from_numpy(x).to(device=device),
+                            )
+                            env.reset_obj(obs_dict["task_step"][:, 0, 0].int().tolist())
+                            action_dict = self.cur_model.predict_action(
+                                obs_dict, gate_scores, top_k_scores, top_k_indices
+                            )
+                            np_action_dict = dict_apply(
+                                action_dict, lambda x: x.detach().to("cpu").numpy()
+                            )
+                            obs, reward, done, info = env.step(np_action_dict["action"])
+                            next_z = self.cur_model.process_obs_dict(obs)
+                            option = torch.zeros(
+                                top_k_indices.shape[0],
+                                num_experts,
+                                device=device,
+                                dtype=top_k_scores.dtype,
+                            )
+
+                            option = option.scatter(
+                                dim=1,
+                                index=top_k_indices,
+                                src=top_k_scores,
+                            ).reshape(-1, n_obs_steps, num_experts)
+
+                            for idx in range(len(info)):
+                                cur_trajectories[idx].append(
+                                    {
+                                        "z": z[idx].detach().cpu(),
+                                        "next_z": next_z[idx].detach().cpu(),
+                                        "option": option[idx].detach().cpu(),
+                                        "rewards": info[idx]["per_step_reward"],
+                                        "chunk_return": sum(
+                                            gamma**k * float(r)
+                                            for k, r in enumerate(
+                                                info[idx]["per_step_reward"]
+                                            )
+                                        ),
+                                        "executed_steps": info[idx]["num_steps"],
+                                        "terminated": info[idx]["terminated"],
+                                        "truncated": info[idx]["truncated"],
+                                        "done": info[idx]["done"],
+                                    }
+                                )
+
+                            if not np.all(done):
+                                terminate = torch.zeros(
                                     gate_scores.shape[0] // n_obs_steps
                                 )
-                                chunk_count = 0
-                            terminate = terminate.repeat(n_obs_steps, 1).T.flatten()
-
-                            new_gate_scores, new_top_scores, new_top_indices = (
-                                self.cur_model.MoE_encoder.select_experts(
-                                    next_z.reshape(-1, obs_dim)
+                                idxs = random.sample(
+                                    range(len(terminate)), len(terminate) // 10
                                 )
-                            )
-                            gate_scores[terminate == 1] = new_gate_scores[
-                                terminate == 1
-                            ]
-                            top_k_scores[terminate == 1] = new_top_scores[
-                                terminate == 1
-                            ]
-                            top_k_indices[terminate == 1] = new_top_indices[
-                                terminate == 1
-                            ]
-                        done = np.all(done)
-                        pbar.update(np_action_dict["action"].shape[1])
-                pbar.close()
-                trajectories.extend(
-                    random.sample(cur_trajectories, len(cur_trajectories))
-                )
-        random.shuffle(trajectories)
-        torch.save(
-            trajectories, f"./data/{env_runner.env_meta['env_name']}/termination.pt"
-        )
+                                terminate[idxs] = 1.0
+                                if chunk_count >= i:
+                                    terminate = torch.ones(
+                                        gate_scores.shape[0] // n_obs_steps
+                                    )
+                                    chunk_count = 0
+                                terminate = terminate.repeat(n_obs_steps, 1).T.flatten()
+
+                                new_gate_scores, new_top_scores, new_top_indices = (
+                                    self.cur_model.MoE_encoder.select_experts(
+                                        next_z.reshape(-1, obs_dim)
+                                    )
+                                )
+                                gate_scores[terminate == 1] = new_gate_scores[
+                                    terminate == 1
+                                ]
+                                top_k_scores[terminate == 1] = new_top_scores[
+                                    terminate == 1
+                                ]
+                                top_k_indices[terminate == 1] = new_top_indices[
+                                    terminate == 1
+                                ]
+                            done = np.all(done)
+                            pbar.update(np_action_dict["action"].shape[1])
+                    pbar.close()
+                    trajectories.extend(list(cur_trajectories.values()))
+                    random.shuffle(trajectories)
+                    torch.save(
+                        trajectories,
+                        f"./data/{env_runner.env_meta['env_name']}/termination.pt",
+                    )
 
     def run_rollout(self, env_runner, device):
         env = env_runner.env
@@ -344,6 +382,7 @@ class TrainWorkspace:
                 obs_dict = dict_apply(
                     dict(obs), lambda x: torch.from_numpy(x).to(device=device)
                 )
+                env.reset_obj(obs_dict["task_step"][:, 0, 0].int().tolist())
                 action_dict = self.cur_model.predict_action(
                     obs_dict, gate_scores, top_k_scores, top_k_indices
                 )
@@ -373,9 +412,10 @@ class TrainWorkspace:
 
                     if termination_count is None:
                         termination_count = torch.zeros_like(terminate)
-                    termination_count += 1 - terminate.detach()
-                    terminate[termination_count >= 8] = 1
-                    termination_count[termination_count >= 8] = 0
+                    termination_count += 1
+                    termination_count[terminate == 1] = 0
+                    terminate[termination_count >= 5] = 1
+                    termination_count[termination_count >= 5] = 0
                     terminate = terminate.repeat(n_obs_steps, 1).T.flatten()
 
                     new_gate_scores, new_top_scores, new_top_indices = (
@@ -468,8 +508,9 @@ class TrainWorkspace:
             f"./data/{env_runner.env_meta['env_name']}/termination.pt",
             weights_only=False,
         )
-       
-        num_epochs = 500
+        train_data = process_data(train_data)
+
+        num_epochs = 300
         batch_size = 128
         self.max_train_steps = num_epochs * len(train_data) // batch_size
         num_warmup_steps = 0.1 * self.max_train_steps
@@ -528,7 +569,7 @@ class TrainWorkspace:
             idxs = random.sample(range(len(train_data)), len(train_data))
             for i in tqdm.tqdm(
                 range(math.ceil(len(train_data) / batch_size)),
-                desc=f"Training {env_runner.env_meta['env_name']} {self.epoch} / 500",
+                desc=f"Training {env_runner.env_meta['env_name']} {self.epoch} / 300",
             ):
                 cur_idxs = idxs[i * batch_size : (i + 1) * batch_size]
                 cur_data = [train_data[idx] for idx in cur_idxs]
