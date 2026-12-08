@@ -1,0 +1,15 @@
+- task=Table_Cleanup_T0
+- task_name=Table_Cleanup_T0
+- training.debug=False
+- training.seed=3
+- training.device=cuda:0
+- training.resume=False
+- exp_name=Table_Cleanup_T0-dp_unet_mlp_moe-eval1
+- task.env_runner._target_=moe_dp.env_runner.mimicgen_runner_eval_reset_obj_async.MimicgenRunner
+- task.env_runner.n_envs=25
+- task.env_runner.n_test=50
+- task.env_runner.n_test_vis=50
+- logging.mode=online
+- multi_run.run_dir=data/outputs/Table_Cleanup_T0-dp_unet_mlp_moe-eval1_seed3_termination
+- +rollout.checkpoint_path='/bigtemp/h_moedp/moe-dp/data/outputs/Table_Cleanup_T0-dp_unet_mlp_moe-0000_seed0_termination/checkpoints/latest.ckpt'
+- +rollout.output_subdir=rollout
